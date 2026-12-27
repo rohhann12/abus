@@ -7,6 +7,10 @@ import { cliPath, makeTempDb, stringEnv } from "./helpers.js";
 
 const REQUIRED_TOOLS = [
   "agent_register",
+  "read_state",
+  "update_state",
+  "send_handoff",
+  "read_inbox",
   "state_get",
   "state_set",
   "message_send",
@@ -65,6 +69,34 @@ describe("MCP server tool calls over stdio", () => {
         project: "demo",
       });
       assert.equal(listedState.entries.length, 1);
+
+      const aliasState = await callJson<StateRecord>(client, "read_state", {
+        project: "demo",
+        key: "goal",
+      });
+      assert.equal(aliasState.value, "Ship login");
+
+      const aliasHandoff = await callJson<MessageRecord>(client, "send_handoff", {
+        from: "grok-bot",
+        to: "capy",
+        project: "demo",
+        payload: "Alias handoff for Capy.",
+      });
+      assert.equal(aliasHandoff.status, "pending");
+      const aliasInbox = await callJson<MessageRecord[]>(client, "read_inbox", {
+        to: "capy",
+        status: "pending",
+        project: "demo",
+      });
+      assert.equal(
+        aliasInbox.some((item) => item.id === aliasHandoff.id),
+        true,
+      );
+      await callJson(client, "message_ack", {
+        message_id: aliasHandoff.id,
+        status: "done",
+        by: "capy",
+      });
 
       const sent = await callJson<MessageRecord>(client, "message_send", {
         from_agent: "grok-bot",

@@ -86,13 +86,15 @@ The CLI and the MCP server (`abus mcp`) are two fronts on the same store.
 | CLI | MCP tool |
 | --- | --- |
 | `abus register` | `agent_register` |
-| `abus state get` | `state_get` |
-| `abus state set` | `state_set` |
-| `abus send` | `message_send` |
-| `abus inbox` | `message_inbox` |
+| `abus state get` | `read_state` (`state_get`) |
+| `abus state set` | `update_state` (`state_set`) |
+| `abus send` | `send_handoff` (`message_send`) |
+| `abus inbox` | `read_inbox` (`message_inbox`) |
 | `abus ack` | `message_ack` |
 | `abus thread` | `thread_read` |
 | `abus status` | `bus_status` |
+
+Pending sends also write a Markdown drop under `~/.agent-bus/inbox/<agent>/`. `grok` and `grok-bot` share `inbox/grok`. Ack `done` or `failed` moves that file to `~/.agent-bus/done/`.
 
 All CLI read/write commands accept `--json`. MCP tools return JSON text.
 

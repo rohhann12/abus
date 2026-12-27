@@ -1,6 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { AckResult, MessageRecord, StateRecord, ThreadResult } from "../src/types.js";
+import { readdirSync } from "node:fs";
+import path from "node:path";
 import { makeTempDb, parseJsonOutput, runCli } from "./helpers.js";
 
 describe("CLI smoke tests", () => {
@@ -83,6 +85,9 @@ describe("CLI smoke tests", () => {
       assert.equal(inbox.length, 1);
       assert.equal(inbox[0]?.id, sent.id);
 
+      const drops = readdirSync(path.join(temp.dir, "inbox", "capy"));
+      assert.equal(drops.some((name) => name.includes(sent.id)), true);
+
       const claimed = parseJsonOutput<AckResult>(
         runCli(
           ["ack", sent.id, "--status", "claimed", "--by", "capy", "--json"],
@@ -109,6 +114,10 @@ describe("CLI smoke tests", () => {
       );
       assert.equal(done.message.status, "done");
       assert.ok(done.reply);
+      const remaining = readdirSync(path.join(temp.dir, "inbox", "capy"));
+      assert.equal(remaining.some((name) => name.includes(sent.id)), false);
+      const archived = readdirSync(path.join(temp.dir, "done"));
+      assert.equal(archived.some((name) => name.includes(sent.id)), true);
 
       const thread = parseJsonOutput<ThreadResult>(
         runCli(["thread", sent.thread_id, "--json"], temp.dbPath),

@@ -63,6 +63,30 @@ export function createMcpServer(bus: AgentBus): McpServer {
       ),
   );
 
+  const readState = {
+    description:
+      "Read canonical shared project state. Omit key to list every key for the project.",
+    inputSchema: {
+      project: z.string().describe("Project name"),
+      key: z.string().optional().describe("Optional state key"),
+    },
+  };
+  const readStateHandler = async (args: { project: string; key?: string }) =>
+    runTool(() => {
+      if (args.key) {
+        const record = bus.getState(args.project, args.key);
+        if (!record) {
+          throw new AbusError(
+            `state not found: ${args.project}.${args.key}`,
+            "NOT_FOUND",
+          );
+        }
+        return record;
+      }
+      return { project: args.project, entries: bus.listState(args.project) };
+    });
+
+  server.registerTool("read_state", readState, readStateHandler);
   server.registerTool(
     "state_get",
     {
@@ -73,22 +97,35 @@ export function createMcpServer(bus: AgentBus): McpServer {
         key: z.string().optional().describe("Optional state key"),
       },
     },
-    async (args) =>
-      runTool(() => {
-        if (args.key) {
-          const record = bus.getState(args.project, args.key);
-          if (!record) {
-            throw new AbusError(
-              `state not found: ${args.project}.${args.key}`,
-              "NOT_FOUND",
-            );
-          }
-          return record;
-        }
-        return { project: args.project, entries: bus.listState(args.project) };
-      }),
+    readStateHandler,
   );
 
+  const updateState = {
+    description:
+      "Write a canonical shared project fact such as a goal, branch, port, or design rule.",
+    inputSchema: {
+      project: z.string(),
+      key: z.string(),
+      value: z.string(),
+      by: z.string().optional().describe("Agent writing the value"),
+    },
+  };
+  const updateStateHandler = async (args: {
+    project: string;
+    key: string;
+    value: string;
+    by?: string;
+  }) =>
+    runTool(() =>
+      bus.setState({
+        project: args.project,
+        key: args.key,
+        value: args.value,
+        updated_by: args.by,
+      }),
+    );
+
+  server.registerTool("update_state", updateState, updateStateHandler);
   server.registerTool(
     "state_set",
     {
@@ -101,13 +138,35 @@ export function createMcpServer(bus: AgentBus): McpServer {
         by: z.string().optional().describe("Agent writing the value"),
       },
     },
+    updateStateHandler,
+  );
+
+  server.registerTool(
+    "send_handoff",
+    {
+      description:
+        "Send a typed envelope to another agent. payload is the message body.",
+      inputSchema: {
+        from: z.string().describe("Sending agent, e.g. grok or grok-bot"),
+        to: z.string().describe("Recipient agent, e.g. capy"),
+        project: z.string(),
+        type: z
+          .enum(["handoff", "question", "decision", "status", "artifact"])
+          .optional()
+          .describe("Defaults to handoff"),
+        payload: z.string().describe("Message body"),
+        subject: z.string().optional(),
+      },
+    },
     async (args) =>
       runTool(() =>
-        bus.setState({
+        bus.send({
+          from_agent: args.from,
+          to_agent: args.to,
           project: args.project,
-          key: args.key,
-          value: args.value,
-          updated_by: args.by,
+          type: args.type ?? "handoff",
+          subject: args.subject?.trim() || args.payload.slice(0, 80),
+          body: args.payload,
         }),
       ),
   );
@@ -143,6 +202,34 @@ export function createMcpServer(bus: AgentBus): McpServer {
           thread_id: args.thread_id,
         }),
       ),
+  );
+
+  server.registerTool(
+    "read_inbox",
+    {
+      description: "List messages addressed to an agent.",
+      inputSchema: {
+        agent: z.string().optional().describe("Recipient agent"),
+        to: z.string().optional().describe("Alias for agent"),
+        status: z
+          .enum(["pending", "claimed", "done", "failed", "all"])
+          .optional()
+          .describe("Defaults to pending"),
+        project: z.string().optional(),
+      },
+    },
+    async (args) =>
+      runTool(() => {
+        const agent = args.agent ?? args.to;
+        if (!agent) {
+          throw new AbusError("agent or to is required", "VALIDATION");
+        }
+        return bus.inbox({
+          agent,
+          status: args.status,
+          project: args.project,
+        });
+      }),
   );
 
   server.registerTool(

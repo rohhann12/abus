@@ -100,8 +100,9 @@ async function main(argv = process.argv): Promise<void> {
     .requiredOption("--to <agent>", "recipient agent")
     .requiredOption("--project <project>", "project name")
     .requiredOption("--type <type>", "handoff | question | decision | status | artifact")
-    .requiredOption("--subject <subject>", "short subject")
-    .requiredOption("--body <body>", "message body")
+    .option("--subject <subject>", "short subject")
+    .option("--body <body>", "message body")
+    .option("--payload <payload>", "alias for --body")
     .option("--artifact <path>", "artifact path (repeatable)", collect, [])
     .option("--reply-to <id>", "parent message id")
     .option("--thread <id>", "existing thread id")
@@ -112,20 +113,26 @@ async function main(argv = process.argv): Promise<void> {
         to: string;
         project: string;
         type: string;
-        subject: string;
-        body: string;
+        subject?: string;
+        body?: string;
+        payload?: string;
         artifact: string[];
         replyTo?: string;
         thread?: string;
       }) => {
         withBus(opts, (bus) => {
+          const body = (opts.body ?? opts.payload ?? "").trim();
+          if (!body) {
+            throw new AbusError("body or payload is required", "VALIDATION");
+          }
+          const subject = (opts.subject ?? body.slice(0, 80)).trim();
           const message = bus.send({
             from_agent: opts.from,
             to_agent: opts.to,
             project: opts.project,
             type: opts.type as never,
-            subject: opts.subject,
-            body: opts.body,
+            subject,
+            body,
             artifacts: opts.artifact,
             reply_to: opts.replyTo,
             thread_id: opts.thread,

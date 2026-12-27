@@ -35,6 +35,8 @@ abus state set ${projectFlag} <key> "<value>" --by <agent-name>
 abus send --from <agent-name> --to <other-agent> --project ${projectFlag} --type decision --subject "<subject>" --body "<decision>"
 \`\`\`
 
-If \`abus\` is unavailable, use the local MCP server \`abus mcp\` tools: \`state_get\`, \`state_set\`, \`message_inbox\`, \`message_send\`, \`message_ack\`, \`thread_read\`, \`bus_status\`.
+If \`abus\` is unavailable, use the local MCP server \`abus mcp\` tools: \`read_state\`, \`update_state\`, \`send_handoff\`, \`read_inbox\` (also \`state_get\`, \`state_set\`, \`message_inbox\`, \`message_send\`, \`message_ack\`, \`thread_read\`, \`bus_status\`).
+
+Markdown copies of pending envelopes are also dropped in \`~/.agent-bus/inbox/<agent>/\` so agents that already watch that folder still see the handoff. The receiver moves a handled file to \`~/.agent-bus/done/\`, or \`abus ack\` does that.
 `;
 }

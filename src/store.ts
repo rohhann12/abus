@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { journalMode, openDatabase, resolveDbPath } from "./db.js";
 import { newMessageId, newThreadId, nowIso } from "./ids.js";
+import { archiveInboxDrop, writeInboxDrop } from "./mailbox.js";
 import {
   AbusError,
   type AckInput,
@@ -236,7 +237,9 @@ export class AgentBus {
       this.touchAgent(fromAgent);
     });
     write.immediate();
-    return this.getMessage(id)!;
+    const message = this.getMessage(id)!;
+    writeInboxDrop(this.dbPath, message);
+    return message;
   }
 
   inbox(query: InboxQuery): MessageRecord[] {
@@ -331,9 +334,18 @@ export class AgentBus {
     });
     write.immediate();
 
+    const message = this.getMessage(messageId)!;
+    if (message.status === "done" || message.status === "failed") {
+      archiveInboxDrop(this.dbPath, message);
+    }
+    const reply = replyId ? this.getMessage(replyId) : null;
+    if (reply) {
+      writeInboxDrop(this.dbPath, reply);
+    }
+
     return {
-      message: this.getMessage(messageId)!,
-      reply: replyId ? this.getMessage(replyId) : null,
+      message,
+      reply,
     };
   }
 

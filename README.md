@@ -2,7 +2,7 @@
 
 Local inter-agent communication for macOS. `abus` gives Grok Bot, Capy, Claude Code, Cursor, and other agents one shared project state plus typed handoffs across apps and models.
 
-State lives in `~/.agent-bus/bus.db` (override with `ABUS_DB_PATH`). SQLite WAL mode lets concurrent agents read and write safely.
+State lives in `~/.agent-bus/bus.db` (override with `ABUS_DB_PATH`). SQLite WAL mode lets concurrent agents read and write safely. Pending envelopes are also copied as Markdown into `~/.agent-bus/inbox/<agent>/`, matching the existing file protocol (`grok` and `grok-bot` share `inbox/grok`).
 
 This is a local CLI and MCP package, not a web app.
 
@@ -59,6 +59,7 @@ abus agents-md --project my-app >> AGENTS.md
 
 Tools:
 
+- `read_state`, `update_state`, `send_handoff`, `read_inbox`
 - `agent_register`
 - `state_get`, `state_set`
 - `message_send`, `message_inbox`, `message_ack`, `thread_read`
