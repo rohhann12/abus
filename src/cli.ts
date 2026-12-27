@@ -15,6 +15,18 @@ import { startMcpServer } from "./mcp.js";
 import { openBus, type AgentBus } from "./store.js";
 import { AbusError } from "./types.js";
 import { parseCapabilities } from "./validate.js";
+import { resolveDbPath } from "./db.js";
+import {
+  DEFAULT_WAKE_OPTIONS,
+  loadWakeTargets,
+  removeWakeTarget,
+  runWatch,
+  saveWakeTarget,
+  wakeConfigPath,
+  wakeOnce,
+  WAKE_KINDS,
+  type WakeEvent,
+} from "./watch.js";
 
 const VERSION = "0.1.0";
 
@@ -224,6 +236,94 @@ async function main(argv = process.argv): Promise<void> {
       emit(opts, { markdown, project: opts.project ?? null }, markdown.trimEnd());
     });
 
+  const wake = program.command("wake").description("Manage webhook wake targets for abus watch");
+
+  wake
+    .command("set")
+    .description("Save a wake target; reads the webhook URL (and Grok Bot key) from stdin")
+    .argument("<agent>", "agent to wake, e.g. capy or grok")
+    .addOption(new Option("--kind <kind>", "webhook kind").choices(WAKE_KINDS).makeOptionMandatory())
+    .action(async (agent: string, opts: { kind: string }) => {
+      const url = await readSecret("Webhook URL: ");
+      const key = opts.kind === "grok-bot" ? await readSecret("Webhook key: ") : undefined;
+      const target = saveWakeTarget(wakeConfigPath(resolveDbPath()), agent, { kind: opts.kind, url, key });
+      process.stdout.write(`saved ${target.kind} wake target for ${target.agent}\n`);
+    });
+
+  wake
+    .command("list")
+    .description("List wake targets without their secrets")
+    .action(() => {
+      const targets = loadWakeTargets(wakeConfigPath(resolveDbPath()));
+      for (const target of targets) {
+        process.stdout.write(`${target.agent}\t${target.kind}\t${new URL(target.url).host}\n`);
+      }
+      if (targets.length === 0) {
+        process.stdout.write("(none)\n");
+      }
+    });
+
+  wake
+    .command("remove")
+    .description("Remove a wake target")
+    .argument("<agent>", "agent")
+    .action((agent: string) => {
+      if (!removeWakeTarget(wakeConfigPath(resolveDbPath()), agent)) {
+        throw new AbusError(`no wake target for ${agent}`, "NOT_FOUND");
+      }
+      process.stdout.write(`removed wake target for ${agent}\n`);
+    });
+
+  program
+    .command("watch")
+    .description("Wake agents through their webhooks when new messages are pending")
+    .option("--interval <seconds>", "poll interval", "5")
+    .option("--cooldown <seconds>", "minimum gap between wakes of one agent", "60")
+    .option("--max-per-hour <n>", "wake limit per agent", "20")
+    .option("--once", "run one pass and exit")
+    .option("--check", "validate wake targets without sending")
+    .action(async (opts: { interval: string; cooldown: string; maxPerHour: string; once?: boolean; check?: boolean }) => {
+      const intervalMs = positive(opts.interval, "--interval") * 1000;
+      const options = {
+        ...DEFAULT_WAKE_OPTIONS,
+        cooldownMs: positive(opts.cooldown, "--cooldown", true) * 1000,
+        maxPerHour: positive(opts.maxPerHour, "--max-per-hour"),
+      };
+      const configPath = wakeConfigPath(resolveDbPath());
+      const targets = loadWakeTargets(configPath);
+      if (targets.length === 0) {
+        throw new AbusError(`no wake targets in ${configPath}`, "NOT_FOUND");
+      }
+      const summary = targets.map((t) => `${t.agent} (${t.kind})`).join(", ");
+      if (opts.check) {
+        process.stdout.write(`wake targets ok: ${summary}\n`);
+        return;
+      }
+      const log = (event: WakeEvent) => {
+        const detail = event.detail ? ` (${event.detail})` : "";
+        process.stdout.write(`${new Date().toISOString()} ${event.agent} ${event.result} ${event.count}${detail}\n`);
+      };
+      const bus = openBus();
+      try {
+        if (opts.once) {
+          const events = await wakeOnce(bus, targets, options);
+          events.forEach(log);
+          if (events.some((e) => e.result === "failed")) {
+            process.exitCode = 1;
+          }
+          return;
+        }
+        const controller = new AbortController();
+        for (const sig of ["SIGINT", "SIGTERM"] as const) {
+          process.once(sig, () => controller.abort());
+        }
+        process.stdout.write(`${new Date().toISOString()} watching ${summary}\n`);
+        await runWatch(bus, configPath, options, intervalMs, log, controller.signal);
+      } finally {
+        bus.close();
+      }
+    });
+
   program
     .command("mcp")
     .description("Start the local MCP server over stdio")
@@ -266,6 +366,59 @@ function fail(error: unknown, json: boolean): never {
     process.stderr.write(`abus: ${message}\n`);
   }
   process.exit(1);
+}
+
+function positive(value: string, flag: string, allowZero = false): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0 || (n === 0 && !allowZero)) {
+    throw new AbusError(`${flag} must be a positive number`, "VALIDATION");
+  }
+  return n;
+}
+
+let pipedLines: string[] | null = null;
+
+async function readSecret(prompt: string): Promise<string> {
+  const stdin = process.stdin;
+  if (!stdin.isTTY) {
+    if (pipedLines === null) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of stdin) {
+        chunks.push(Buffer.from(chunk));
+      }
+      pipedLines = Buffer.concat(chunks).toString("utf8").split(/\r?\n/).filter((l) => l.trim() !== "");
+    }
+    return (pipedLines.shift() ?? "").trim();
+  }
+  process.stderr.write(prompt);
+  return new Promise((resolve, reject) => {
+    let value = "";
+    stdin.setRawMode(true);
+    stdin.setEncoding("utf8");
+    stdin.resume();
+    const finish = () => {
+      stdin.off("data", onData);
+      stdin.setRawMode(false);
+      stdin.pause();
+      process.stderr.write("\n");
+    };
+    const onData = (chunk: string) => {
+      for (const ch of chunk.replace(/\u001b\[20[01]~/g, "")) {
+        if (ch === "\r" || ch === "\n") {
+          finish();
+          resolve(value.trim());
+          return;
+        }
+        if (ch === "\u0003" || ch === "\u0004") {
+          finish();
+          reject(new AbusError("cancelled", "CANCELLED"));
+          return;
+        }
+        value = ch === "\u007f" || ch === "\b" ? value.slice(0, -1) : value + ch;
+      }
+    };
+    stdin.on("data", onData);
+  });
 }
 
 function collect(value: string, previous: string[]): string[] {

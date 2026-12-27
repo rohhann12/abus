@@ -10,6 +10,11 @@ export function mailboxAgentDir(agent: string): string {
   return agent;
 }
 
+/** Every agent name that shares one mailbox with `agent`. */
+export function agentAliases(agent: string): string[] {
+  return mailboxAgentDir(agent) === "grok" ? ["grok", "grok-bot"] : [agent];
+}
+
 export function mailboxRoot(dbPath: string): string {
   return path.dirname(dbPath);
 }

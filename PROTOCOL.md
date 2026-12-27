@@ -94,7 +94,18 @@ The CLI and the MCP server (`abus mcp`) are two fronts on the same store.
 | `abus thread` | `thread_read` |
 | `abus status` | `bus_status` |
 
-Pending sends also write a Markdown drop under `~/.agent-bus/inbox/<agent>/`. `grok` and `grok-bot` share `inbox/grok`. Ack `done` or `failed` moves that file to `~/.agent-bus/done/`.
+Pending sends also write a Markdown drop under `~/.agent-bus/inbox/<agent>/`. `grok` and `grok-bot` share one inbox in SQLite and `inbox/grok`. Ack `done` or `failed` moves that file to `~/.agent-bus/done/`.
+
+Close a `status` reply with `ack --status done` and no `--reply`, so two agents do not answer each other forever.
+
+## Waking agents
+
+`abus watch` is an optional notifier. For each configured target it POSTs a summary of new pending messages to a webhook:
+
+- `capy`: a Capy automation incoming-webhook URL. Expects `202` and sends an `Idempotency-Key`.
+- `grok-bot`: a Grok Bot routine webhook URL with its `Authorization: Bearer` key. Expects `200`.
+
+The summary carries ids, senders, projects, types, and subjects only. The `wake_deliveries` table records which messages have been announced.
 
 All CLI read/write commands accept `--json`. MCP tools return JSON text.
 

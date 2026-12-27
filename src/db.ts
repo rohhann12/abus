@@ -70,6 +70,16 @@ function migrate(db: Database.Database): void {
       ON messages (project, created_at);
     CREATE INDEX IF NOT EXISTS idx_messages_type_status
       ON messages (type, status, created_at);
+    CREATE TABLE IF NOT EXISTS wake_deliveries (
+      message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+      target TEXT NOT NULL,
+      outcome TEXT NOT NULL,
+      delivered_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_wake_deliveries_target
+      ON wake_deliveries (target, delivered_at);
+
     CREATE INDEX IF NOT EXISTS idx_state_project
       ON state (project, key);
   `);

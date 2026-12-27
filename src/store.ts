@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import { journalMode, openDatabase, resolveDbPath } from "./db.js";
 import { newMessageId, newThreadId, nowIso } from "./ids.js";
-import { archiveInboxDrop, writeInboxDrop } from "./mailbox.js";
+import { agentAliases, archiveInboxDrop, mailboxAgentDir, writeInboxDrop } from "./mailbox.js";
 import {
   AbusError,
   type AckInput,
@@ -249,8 +249,12 @@ export class AgentBus {
 
     this.touchAgentIfPresent(agent);
 
-    const clauses = ["to_agent = @agent"];
-    const params: Record<string, string> = { agent };
+    const params: Record<string, string> = {};
+    const names = agentAliases(agent).map((name, index) => {
+      params[`agent${index}`] = name;
+      return `@agent${index}`;
+    });
+    const clauses = [`to_agent IN (${names.join(", ")})`];
     if (status !== "all") {
       clauses.push("status = @status");
       params.status = status;
@@ -287,7 +291,7 @@ export class AgentBus {
       if (!current) {
         throw new AbusError(`message not found: ${messageId}`, "NOT_FOUND");
       }
-      if (by && by !== current.to_agent) {
+      if (by && mailboxAgentDir(by) !== mailboxAgentDir(current.to_agent)) {
         throw new AbusError(
           `agent ${by} cannot ack a message addressed to ${current.to_agent}`,
           "FORBIDDEN",
@@ -360,6 +364,47 @@ export class AgentBus {
       throw new AbusError(`thread not found: ${id}`, "NOT_FOUND");
     }
     return { thread_id: id, messages: rows.map(mapMessage) };
+  }
+
+  /** Pending messages for `agent` that no wake notification has covered yet. */
+  unwoken(agent: string): MessageRecord[] {
+    const names = agentAliases(requireName(agent, "agent"));
+    const rows = this.db
+      .prepare(
+        `SELECT m.* FROM messages m
+         LEFT JOIN wake_deliveries w ON w.message_id = m.id
+         WHERE m.status = 'pending' AND w.message_id IS NULL
+           AND m.to_agent IN (${names.map(() => "?").join(", ")})
+         ORDER BY m.created_at ASC, m.id ASC`,
+      )
+      .all(...names) as MessageRow[];
+    return rows.map(mapMessage);
+  }
+
+  recordWake(agent: string, messageIds: string[], outcome: string): void {
+    const target = mailboxAgentDir(requireName(agent, "agent"));
+    const at = nowIso();
+    const insert = this.db.prepare(
+      `INSERT OR IGNORE INTO wake_deliveries (message_id, target, outcome, delivered_at)
+       VALUES (?, ?, ?, ?)`,
+    );
+    this.db.transaction(() => {
+      for (const id of messageIds) {
+        insert.run(id, target, outcome, at);
+      }
+    }).immediate();
+  }
+
+  /** Distinct wake times for `agent` since `sinceIso`, oldest first. */
+  wakeTimes(agent: string, sinceIso: string): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT delivered_at FROM wake_deliveries
+         WHERE target = ? AND outcome = 'woken' AND delivered_at >= ?
+         ORDER BY delivered_at ASC`,
+      )
+      .all(mailboxAgentDir(requireName(agent, "agent")), sinceIso) as { delivered_at: string }[];
+    return rows.map((row) => row.delivered_at);
   }
 
   getMessage(id: string): MessageRecord | null {

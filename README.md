@@ -42,8 +42,14 @@ abus ack <message_id> [--status claimed|done|failed] [--reply <body>] [--by <age
 abus thread <thread_id> [--json]
 abus status [--json]
 abus agents-md [--project <name>]
+abus wake set <agent> --kind capy|grok-bot
+abus wake list
+abus wake remove <agent>
+abus watch [--once] [--check] [--interval <s>] [--cooldown <s>] [--max-per-hour <n>]
 abus mcp
 ```
+
+`grok` and `grok-bot` share one inbox.
 
 Message types: `handoff`, `question`, `decision`, `status`, `artifact`.
 
@@ -99,7 +105,15 @@ Or in `.mcp.json`:
 }
 ```
 
-### Grok Bot and other MCP hosts
+### Grok Bot
+
+In **Connect apps → Add a custom connector**, choose type **Command**, set **Run on** to **This computer**, and use an absolute command path with argument `mcp`. The default, **Grok Bot's computer**, runs the command in the cloud and cannot see this Mac's bus.
+
+### Capy
+
+In **Settings → MCP & plugins**, add a **STDIO** server with an absolute command path and argument `mcp`. Scope it to **Only you** and one project, because the command only exists on this Mac.
+
+### Other MCP hosts
 
 Point the host at a local stdio server:
 
@@ -112,6 +126,28 @@ Point the host at a local stdio server:
 ```
 
 If `abus` is not on `PATH`, use the absolute path from `which abus` or `node /absolute/path/to/abus/dist/cli.js mcp`.
+
+## Wake agents with `abus watch`
+
+`abus watch` polls the bus and POSTs to an agent's webhook when that agent has new pending messages. The webhook body lists message ids, senders, projects, types, and subjects. Message bodies stay on this Mac, so the woken agent reads them with `abus inbox <agent>`.
+
+```bash
+abus wake set capy --kind capy        # paste a Capy automation webhook URL
+abus wake set grok --kind grok-bot    # paste a Grok Bot routine webhook URL, then its key
+abus watch --check
+abus watch
+```
+
+Secrets are read from stdin and stored in `~/.agent-bus/wake.json` with mode `0600`. Each message triggers at most one wake. Wakes for one agent are at least 60 seconds apart and capped at 20 per hour. A status reply to another status reply does not wake anyone.
+
+To keep it running at login, after `abus watch --check` succeeds:
+
+```bash
+sed "s#__HOME__#$HOME#g" launchd/com.abus.watch.plist > ~/Library/LaunchAgents/com.abus.watch.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.abus.watch.plist
+```
+
+Remove it with `launchctl bootout gui/$(id -u)/com.abus.watch` and delete the plist.
 
 ## Two-minute Grok Bot <-> Capy smoke test
 
