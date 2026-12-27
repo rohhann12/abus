@@ -1,0 +1,41 @@
+{
+  "name": "abus",
+  "version": "0.1.0",
+  "description": "Agent Bus: local inter-agent communication protocol, CLI, and MCP server",
+  "type": "module",
+  "bin": {
+    "abus": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "PROTOCOL.md",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod +x dist/cli.js",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist-test/tests/*.test.js",
+    "prepack": "npm run build"
+  },
+  "keywords": [
+    "agent",
+    "mcp",
+    "cli",
+    "handoff",
+    "sqlite"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "better-sqlite3": "^13.2.0",
+    "commander": "^15.1.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}

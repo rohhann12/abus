@@ -1,0 +1,288 @@
+#!/usr/bin/env node
+import { Command, Option } from "commander";
+import { renderAgentsMd } from "./agents-md.js";
+import {
+  formatAck,
+  formatAgent,
+  formatInbox,
+  formatState,
+  formatStateList,
+  formatStatus,
+  formatThread,
+  printJson,
+} from "./format.js";
+import { startMcpServer } from "./mcp.js";
+import { openBus, type AgentBus } from "./store.js";
+import { AbusError } from "./types.js";
+import { parseCapabilities } from "./validate.js";
+
+const VERSION = "0.1.0";
+
+interface GlobalOpts {
+  json?: boolean;
+}
+
+async function main(argv = process.argv): Promise<void> {
+  const program = new Command();
+  program
+    .name("abus")
+    .description("Agent Bus: local inter-agent state and typed handoffs")
+    .version(VERSION)
+    .showHelpAfterError();
+
+  program
+    .command("register")
+    .description("Register or refresh an agent handshake")
+    .argument("<name>", "agent name")
+    .option("--kind <kind>", "agent kind", "agent")
+    .option("--workspace <path>", "workspace path")
+    .option("--capabilities <csv>", "comma-separated capability tags")
+    .option("--json", "print JSON")
+    .action((name: string, opts: GlobalOpts & { kind?: string; workspace?: string; capabilities?: string }) => {
+      withBus(opts, (bus) => {
+        const agent = bus.register({
+          name,
+          kind: opts.kind,
+          workspace_path: opts.workspace,
+          capabilities: parseCapabilities(opts.capabilities),
+        });
+        emit(opts, agent, formatAgent(agent));
+      });
+    });
+
+  const state = program.command("state").description("Read or write shared project state");
+
+  state
+    .command("set")
+    .description("Set a shared project key")
+    .argument("<project>", "project name")
+    .argument("<key>", "state key")
+    .argument("<value>", "state value")
+    .option("--by <agent>", "agent writing the value")
+    .option("--json", "print JSON")
+    .action((project: string, key: string, value: string, opts: GlobalOpts & { by?: string }) => {
+      withBus(opts, (bus) => {
+        const record = bus.setState({
+          project,
+          key,
+          value,
+          updated_by: opts.by,
+        });
+        emit(opts, record, formatState(record));
+      });
+    });
+
+  state
+    .command("get")
+    .description("Get one key or every key for a project")
+    .argument("<project>", "project name")
+    .argument("[key]", "optional state key")
+    .option("--json", "print JSON")
+    .action((project: string, key: string | undefined, opts: GlobalOpts) => {
+      withBus(opts, (bus) => {
+        if (key) {
+          const record = bus.getState(project, key);
+          if (!record) {
+            throw new AbusError(`state not found: ${project}.${key}`, "NOT_FOUND");
+          }
+          emit(opts, record, formatState(record));
+          return;
+        }
+        const entries = bus.listState(project);
+        emit(opts, { project, entries }, formatStateList(project, entries));
+      });
+    });
+
+  program
+    .command("send")
+    .description("Send a typed handoff envelope")
+    .requiredOption("--from <agent>", "sending agent")
+    .requiredOption("--to <agent>", "recipient agent")
+    .requiredOption("--project <project>", "project name")
+    .requiredOption("--type <type>", "handoff | question | decision | status | artifact")
+    .requiredOption("--subject <subject>", "short subject")
+    .requiredOption("--body <body>", "message body")
+    .option("--artifact <path>", "artifact path (repeatable)", collect, [])
+    .option("--reply-to <id>", "parent message id")
+    .option("--thread <id>", "existing thread id")
+    .option("--json", "print JSON")
+    .action(
+      (opts: GlobalOpts & {
+        from: string;
+        to: string;
+        project: string;
+        type: string;
+        subject: string;
+        body: string;
+        artifact: string[];
+        replyTo?: string;
+        thread?: string;
+      }) => {
+        withBus(opts, (bus) => {
+          const message = bus.send({
+            from_agent: opts.from,
+            to_agent: opts.to,
+            project: opts.project,
+            type: opts.type as never,
+            subject: opts.subject,
+            body: opts.body,
+            artifacts: opts.artifact,
+            reply_to: opts.replyTo,
+            thread_id: opts.thread,
+          });
+          emit(opts, message, formatMessageLine(message.id, message.thread_id));
+        });
+      },
+    );
+
+  program
+    .command("inbox")
+    .description("List messages addressed to an agent")
+    .argument("<agent>", "recipient agent")
+    .addOption(
+      new Option("--status <status>", "pending | claimed | done | failed | all").default(
+        "pending",
+      ),
+    )
+    .option("--project <project>", "filter by project")
+    .option("--json", "print JSON")
+    .action((agent: string, opts: GlobalOpts & { status?: string; project?: string }) => {
+      withBus(opts, (bus) => {
+        const messages = bus.inbox({
+          agent,
+          status: (opts.status ?? "pending") as never,
+          project: opts.project,
+        });
+        emit(opts, messages, formatInbox(messages));
+      });
+    });
+
+  program
+    .command("ack")
+    .description("Claim, complete, or fail a message")
+    .argument("<message_id>", "message id")
+    .addOption(
+      new Option("--status <status>", "claimed | done | failed").default("claimed"),
+    )
+    .option("--reply <body>", "optional reply body posted to the same thread")
+    .option("--by <agent>", "acking agent")
+    .option("--json", "print JSON")
+    .action(
+      (
+        messageId: string,
+        opts: GlobalOpts & { status?: string; reply?: string; by?: string },
+      ) => {
+        withBus(opts, (bus) => {
+          const result = bus.ack({
+            message_id: messageId,
+            status: (opts.status ?? "claimed") as never,
+            reply: opts.reply,
+            by: opts.by,
+          });
+          emit(opts, result, formatAck(result));
+        });
+      },
+    );
+
+  program
+    .command("thread")
+    .description("Read a full handoff thread")
+    .argument("<thread_id>", "thread id")
+    .option("--json", "print JSON")
+    .action((threadId: string, opts: GlobalOpts) => {
+      withBus(opts, (bus) => {
+        const thread = bus.thread(threadId);
+        emit(opts, thread, formatThread(thread));
+      });
+    });
+
+  program
+    .command("status")
+    .description("Summarize agents, pending handoffs, and recent decisions")
+    .option("--json", "print JSON")
+    .action((opts: GlobalOpts) => {
+      withBus(opts, (bus) => {
+        const status = bus.status();
+        emit(opts, status, formatStatus(status));
+      });
+    });
+
+  program
+    .command("agents-md")
+    .description("Print a Markdown block for a repository AGENTS.md")
+    .option("--project <name>", "project name to bake into the snippet")
+    .option("--json", "print JSON")
+    .action((opts: GlobalOpts & { project?: string }) => {
+      const markdown = renderAgentsMd(opts.project);
+      emit(opts, { markdown, project: opts.project ?? null }, markdown.trimEnd());
+    });
+
+  program
+    .command("mcp")
+    .description("Start the local MCP server over stdio")
+    .action(async () => {
+      await startMcpServer();
+    });
+
+  try {
+    await program.parseAsync(argv);
+  } catch (error) {
+    fail(error, argv.includes("--json"));
+  }
+}
+
+function withBus(opts: GlobalOpts, fn: (bus: AgentBus) => void): void {
+  const bus = openBus();
+  try {
+    fn(bus);
+  } catch (error) {
+    fail(error, Boolean(opts.json));
+  } finally {
+    bus.close();
+  }
+}
+
+function emit(opts: GlobalOpts, jsonValue: unknown, text: string): void {
+  if (opts.json) {
+    printJson(jsonValue);
+    return;
+  }
+  process.stdout.write(`${text}\n`);
+}
+
+function fail(error: unknown, json: boolean): never {
+  const message = error instanceof Error ? error.message : String(error);
+  const code = error instanceof AbusError ? error.code : "ABUS_ERROR";
+  if (json) {
+    printJson({ ok: false, error: message, code });
+  } else {
+    process.stderr.write(`abus: ${message}\n`);
+  }
+  process.exit(1);
+}
+
+function collect(value: string, previous: string[]): string[] {
+  return previous.concat([value]);
+}
+
+function formatMessageLine(id: string, threadId: string): string {
+  return `sent ${id} thread=${threadId}`;
+}
+
+const isDirectRun = isMain();
+
+if (isDirectRun) {
+  main().catch((error) => {
+    fail(error, process.argv.includes("--json"));
+  });
+}
+
+function isMain(): boolean {
+  const entry = process.argv[1];
+  if (!entry) {
+    return false;
+  }
+  return entry.endsWith("cli.js") || entry.endsWith("cli.ts") || entry.endsWith("/abus");
+}
+
+export { main };
